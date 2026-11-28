@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "api": "node --env-file=.env server/index.mjs"
   },
   "devDependencies": {
     "vite": "^6.3.5"
