@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { saveSample, listSamples, deleteSample, recallSamples } from './memory.mjs';
 import { randomUUID } from 'node:crypto';
 
 const PORT = Number(process.env.PORT || 8787);
@@ -31,7 +32,7 @@ function validate(body){
   if(body.consent!==true)throw new Error('Explicit permission to process these samples is required');
 }
 const server=http.createServer(async(req,res)=>{
-  if(req.method==='OPTIONS'){res.writeHead(204,{'access-control-allow-origin':allowedOrigin,'access-control-allow-methods':'POST, GET, OPTIONS','access-control-allow-headers':'content-type','vary':'Origin'});res.end();return;}
+  if(req.method==='OPTIONS'){res.writeHead(204,{'access-control-allow-origin':allowedOrigin,'access-control-allow-methods':'POST, GET, DELETE, OPTIONS','access-control-allow-headers':'content-type','vary':'Origin'});res.end();return;}
   if(req.url==='/api/health'&&req.method==='GET'){
     let aiConfigured=false;
     try {
@@ -39,6 +40,30 @@ const server=http.createServer(async(req,res)=>{
       if(response.ok) aiConfigured=(await response.json()).models?.some(m=>m.name===MODEL)===true;
     }catch{}
     return send(res,200,{ok:true,aiConfigured,provider:'ollama',model:MODEL});
+  }
+  if(req.url.startsWith('/api/memory')){
+    if(req.headers.origin && req.headers.origin!==allowedOrigin)return send(res,403,{error:'Origin not allowed'});
+    if(!checkRate(req.socket.remoteAddress||'unknown'))return send(res,429,{error:'Too many requests'});
+    const url=new URL(req.url,'http://localhost');
+    try{
+      if(url.pathname==='/api/memory'&&req.method==='GET'){
+        const relationship=url.searchParams.get('relationship');
+        if(!allowedRelations.has(relationship))return send(res,400,{error:'Invalid relationship'});
+        return send(res,200,{samples:listSamples(relationship)});
+      }
+      if(url.pathname==='/api/memory'&&req.method==='POST'){
+        if(!req.headers['content-type']?.startsWith('application/json'))return send(res,415,{error:'JSON required'});
+        const body=await parseBody(req);
+        if(body?.consent!==true||!allowedRelations.has(body.relationship)||typeof body.text!=='string'||!body.text.trim()||body.text.length>500)return send(res,400,{error:'Explicit consent, valid relationship and 1–500 characters required'});
+        return send(res,201,{sample:saveSample(body.relationship,body.text.trim())});
+      }
+      if(url.pathname==='/api/memory'&&req.method==='DELETE'){
+        const id=url.searchParams.get('id');
+        if(!id)return send(res,400,{error:'ID required'});
+        return send(res,200,{deleted:deleteSample(id)});
+      }
+      return send(res,404,{error:'Not found'});
+    }catch{return send(res,400,{error:'Memory request failed'});}
   }
   if(req.url!=='/api/draft'||req.method!=='POST')return send(res,404,{error:'Not found'});
   if(req.headers.origin && req.headers.origin!==allowedOrigin)return send(res,403,{error:'Origin not allowed'});
@@ -49,7 +74,7 @@ const server=http.createServer(async(req,res)=>{
   if(busy)return send(res,429,{error:'Local model is busy. Please retry shortly.'});
   busy=true;
   try{
-    const style=body.examples.map(s=>s.trim()).filter(Boolean).slice(0,25);
+    const style=[...new Set([...body.examples.map(s=>s.trim()).filter(Boolean),...recallSamples(body.relationship)])].slice(0,8);
     const response=await fetch('http://127.0.0.1:11434/api/chat',{
       method:'POST',
       headers:{'content-type':'application/json'},
